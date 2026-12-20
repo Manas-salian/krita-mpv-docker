@@ -6,43 +6,55 @@
 </head>
 <body>
 <h1>MPV Video Docker</h1>
-<p>Embeds the MPV video player in a Krita docker, so reference footage can
-play next to the canvas.</p>
+<p>Watch reference videos inside Krita. This plugin adds a small video player
+panel that docks next to your canvas. It plays video files from your computer
+and videos from YouTube and other sites.</p>
 
-<h2>Requirements</h2>
+<h2>What you need</h2>
 <ul>
-<li>Linux with an X11 session</li>
-<li><code>mpv</code> available on <code>PATH</code></li>
-<li><code>yt-dlp</code> for YouTube and other streaming URLs (optional)</li>
+<li>Linux</li>
+<li><b>mpv</b>, the video player that does the playback. Install it from your
+software manager.</li>
+<li><b>yt-dlp</b>, only for online videos such as YouTube links.</li>
 </ul>
 
-<h2>Usage</h2>
+<h2>Getting started</h2>
 <ol>
 <li>Enable <b>MPV Video Docker</b> in
 <i>Settings &rarr; Configure Krita &rarr; Python Plugin Manager</i> and
 restart Krita.</li>
-<li>Show the docker with
-<i>Settings &rarr; Dockers &rarr; MPV Reference Player</i>.</li>
-<li>Click <b>Open video file</b> to load a local video. To play a URL, copy
-it and click <b>Play video URL from clipboard</b>.</li>
+<li>Go to <i>Settings &rarr; Dockers</i> and tick
+<b>MPV Reference Player</b>.</li>
 </ol>
 
-<h2>Controls</h2>
+<h2>Using the player</h2>
+<p>The buttons under the video, from left to right. Hover over a button to see
+its name.</p>
 <ul>
-<li><b>Play / Pause</b> and <b>Stop</b></li>
-<li>Timeline slider for seeking</li>
-<li>Playback speed from 0.25x to 2.0x</li>
+<li><b>Open</b>: choose a video file from your computer.</li>
+<li><b>Paste</b>: play the video link currently on your clipboard.</li>
+<li><b>Play / Pause</b>: pause or resume the video.</li>
+<li><b>Stop</b>: close the current video.</li>
+<li><b>Speed</b>: pick a playback speed from 0.25x to 2x.</li>
+<li><b>Settings</b>: options for online videos.</li>
 </ul>
+<p>Drag the timeline slider to jump to another part of the video.</p>
 
-<h2>yt-dlp</h2>
-<p>Streaming URLs need <code>yt-dlp</code>. It is detected automatically on
-<code>PATH</code> and in common install locations. If it lives elsewhere, open
-the settings menu in the docker and choose <b>Set yt-dlp path...</b>.
-<b>Auto-detect yt-dlp</b> clears a path you set earlier.</p>
+<h2>Playing an online video</h2>
+<ol>
+<li>Copy the video's link, for example from your browser's address bar.</li>
+<li>Click the <b>Paste</b> button in the player.</li>
+</ol>
+<p>Online videos need the free tool <b>yt-dlp</b>. The player finds it by
+itself in the usual places. If it reports <b>yt-dlp not found</b>, click
+<b>Settings</b>, choose <b>Set yt-dlp path...</b> and select the
+<code>yt-dlp</code> program. <b>Auto-detect yt-dlp</b> makes the player search
+for it again.</p>
+<p>If links from a site stop working, update yt-dlp.</p>
 
-<h2>Troubleshooting</h2>
-<p>When a video fails to load, the status line under the controls shows the
-reason. Hover it to read the full message. MPV writes its complete log to
+<h2>If a video does not play</h2>
+<p>Read the line of text at the bottom of the player; it says what went wrong.
+Hover over it to see the full message. More detail is recorded in the file
 <code>/tmp/krita-mpv-docker.log</code>.</p>
 </body>
 </html>
