@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MPV Video Docker</title>
+</head>
+<body>
+<h1>MPV Video Docker</h1>
+<p>Embeds the MPV video player in a Krita docker, so reference footage can
+play next to the canvas.</p>
+
+<h2>Requirements</h2>
+<ul>
+<li>Linux with an X11 session</li>
+<li><code>mpv</code> available on <code>PATH</code></li>
+<li><code>yt-dlp</code> for YouTube and other streaming URLs (optional)</li>
+</ul>
+
+<h2>Usage</h2>
+<ol>
+<li>Enable <b>MPV Video Docker</b> in
+<i>Settings &rarr; Configure Krita &rarr; Python Plugin Manager</i> and
+restart Krita.</li>
+<li>Show the docker with
+<i>Settings &rarr; Dockers &rarr; MPV Reference Player</i>.</li>
+<li>Click <b>Open</b> to load a local video, or paste a URL and press
+Enter.</li>
+</ol>
+
+<h2>Controls</h2>
+<ul>
+<li><b>Play / Pause</b> and <b>Stop</b></li>
+<li>Timeline slider for seeking</li>
+<li>Playback speed from 0.25x to 2.0x</li>
+</ul>
+
+<h2>Troubleshooting</h2>
+<p>MPV writes its log to <code>/tmp/krita-mpv-docker.log</code>.</p>
+</body>
+</html>

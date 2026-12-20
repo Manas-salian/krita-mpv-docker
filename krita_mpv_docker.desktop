@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=Krita/PythonPlugin
+X-KDE-Library=krita_mpv_docker
+X-Python-2-Compatible=false
+Name=MPV Video Docker
+Comment=Embedded MPV reference video player
