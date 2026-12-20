@@ -332,7 +332,9 @@ class MPVDocker(DockWidget):
         # Signals
         self.open_button.clicked.connect(self.open_video)
         self.play_button.clicked.connect(self.toggle_pause)
-        self.stop_button.clicked.connect(self.stop_video)
+        # clicked passes a "checked" bool, which must not reach
+        # stop_video's status argument.
+        self.stop_button.clicked.connect(lambda: self.stop_video())
 
         self.paste_button.clicked.connect(self.paste_url)
 
