@@ -45,19 +45,26 @@ Krita.
 
 ### Releasing
 
-`./package.sh` builds `dist/krita_mpv_docker.zip`, containing only the files
-Krita needs. Attach it to a GitHub release:
+Push a version tag. The release workflow builds `krita_mpv_docker.zip` with
+`package.sh` and publishes a GitHub release with the zip attached:
 
 ```sh
-./package.sh
-gh release create v0.1.0 dist/krita_mpv_docker.zip --generate-notes
+git tag v0.2.0
+git push origin v0.2.0
 ```
+
+## yt-dlp
+
+Streaming sites such as YouTube need `yt-dlp`. The plugin looks for it on
+`PATH`, then in `$VIRTUAL_ENV/bin`, `~/.local/bin`, `~/bin`, `~/.venv/bin` and
+`/usr/local/bin`.
+
+If it is installed somewhere else, open the settings menu in the docker and
+choose **Set yt-dlp path...**. The same menu shows which executable is in use,
+and **Auto-detect yt-dlp** clears a path you set earlier.
 
 ## Known limitations
 
-- The path to `yt-dlp` is currently hardcoded in
-  `krita_mpv_docker/docker.py`. Change the `ytdl_hook-ytdl_path` option there
-  to match your system until automatic discovery is added.
 - X11 only. Wayland sessions are not supported.
 
 ## Debugging

@@ -1,7 +1,7 @@
-
 import os
 import json
 import uuid
+import shutil
 import subprocess
 
 from krita import (
@@ -23,8 +23,63 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QApplication,
     QSlider,
-    QComboBox
+    QComboBox,
+    QToolButton,
+    QMenu
 )
+
+
+SETTINGS_GROUP = "krita_mpv_docker"
+YTDL_SETTING = "ytdl_path"
+
+
+def is_executable(path):
+    return (
+        bool(path)
+        and os.path.isfile(path)
+        and os.access(path, os.X_OK)
+    )
+
+
+def find_ytdl(configured=""):
+    """Return the absolute path of yt-dlp, or None if it cannot be found.
+
+    A valid user-configured path wins. Otherwise search PATH, then a few
+    common install locations, because Krita started from a desktop launcher
+    does not inherit the PATH additions of an interactive shell.
+    """
+    if configured:
+        configured = os.path.expanduser(configured)
+
+        if is_executable(configured):
+            return configured
+
+    found = shutil.which("yt-dlp")
+
+    if found:
+        return found
+
+    home = os.path.expanduser("~")
+
+    directories = [
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, "bin"),
+        os.path.join(home, ".venv", "bin"),
+        "/usr/local/bin",
+    ]
+
+    virtual_env = os.environ.get("VIRTUAL_ENV")
+
+    if virtual_env:
+        directories.insert(0, os.path.join(virtual_env, "bin"))
+
+    for directory in directories:
+        candidate = os.path.join(directory, "yt-dlp")
+
+        if is_executable(candidate):
+            return candidate
+
+    return None
 
 
 class MPVDocker(DockWidget):
@@ -36,6 +91,7 @@ class MPVDocker(DockWidget):
 
         self.process = None
         self.video_path = None
+        self.ytdl_path = None
         self.socket_path = None
         self.request_id = 0
         self.duration = 0
@@ -117,6 +173,42 @@ class MPVDocker(DockWidget):
         controls.addWidget(self.stop_button)
         controls.addWidget(self.speed_selector)
 
+        # Settings menu
+        self.settings_button = QToolButton()
+        self.settings_button.setToolTip("Settings")
+        self.settings_button.setPopupMode(QToolButton.InstantPopup)
+
+        icon = Krita.instance().icon("configure")
+
+        if icon.isNull():
+            self.settings_button.setText("Settings")
+        else:
+            self.settings_button.setIcon(icon)
+
+        self.settings_menu = QMenu(self.settings_button)
+
+        self.ytdl_info_action = self.settings_menu.addAction("")
+        self.ytdl_info_action.setEnabled(False)
+
+        self.settings_menu.addSeparator()
+
+        self.settings_menu.addAction(
+            "Set yt-dlp path..."
+        ).triggered.connect(self.choose_ytdl_path)
+
+        self.ytdl_reset_action = self.settings_menu.addAction(
+            "Auto-detect yt-dlp"
+        )
+        self.ytdl_reset_action.triggered.connect(self.reset_ytdl_path)
+
+        self.settings_menu.aboutToShow.connect(
+            self.update_settings_menu
+        )
+
+        self.settings_button.setMenu(self.settings_menu)
+
+        controls.addWidget(self.settings_button)
+
         layout.addLayout(controls)
 
         # Status
@@ -187,6 +279,65 @@ class MPVDocker(DockWidget):
         self.start_mpv()
 
     # -------------------------
+    # yt-dlp settings
+    # -------------------------
+
+    def configured_ytdl_path(self):
+        return Krita.instance().readSetting(
+            SETTINGS_GROUP, YTDL_SETTING, ""
+        ) or ""
+
+    def update_settings_menu(self):
+        configured = self.configured_ytdl_path()
+        path = find_ytdl(configured)
+
+        if not path:
+            text = "yt-dlp: not found"
+        elif configured and path == os.path.expanduser(configured):
+            text = "yt-dlp: {}".format(path)
+        elif configured:
+            text = "yt-dlp: {} (configured path is invalid)".format(path)
+        else:
+            text = "yt-dlp: {} (auto-detected)".format(path)
+
+        self.ytdl_info_action.setText(text)
+        self.ytdl_reset_action.setEnabled(bool(configured))
+
+    def choose_ytdl_path(self):
+        current = find_ytdl(self.configured_ytdl_path())
+
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select yt-dlp Executable",
+            current or os.path.expanduser("~")
+        )
+
+        if not path:
+            return
+
+        if not is_executable(path):
+            self.status.setText("Not an executable file: " + path)
+            return
+
+        Krita.instance().writeSetting(
+            SETTINGS_GROUP, YTDL_SETTING, path
+        )
+
+        self.status.setText("yt-dlp path set to " + path)
+
+    def reset_ytdl_path(self):
+        Krita.instance().writeSetting(
+            SETTINGS_GROUP, YTDL_SETTING, ""
+        )
+
+        path = find_ytdl()
+
+        if path:
+            self.status.setText("yt-dlp auto-detected at " + path)
+        else:
+            self.status.setText("yt-dlp not found")
+
+    # -------------------------
     # MPV process
     # -------------------------
 
@@ -199,31 +350,43 @@ class MPVDocker(DockWidget):
 
         wid = int(self.video_widget.winId())
 
-        try:
-            log_path = "/tmp/krita-mpv-docker.log"
+        log_path = "/tmp/krita-mpv-docker.log"
 
-            self.process = subprocess.Popen([
-                "mpv",
-                "--wid={}".format(wid),
-                "--no-terminal",
-                "--keep-open=yes",
-                "--keepaspect=yes",
-                "--panscan=0",
-                "--video-unscaled=no",
+        self.ytdl_path = find_ytdl(self.configured_ytdl_path())
 
-                # YouTube / yt-dlp
-                "--ytdl=yes",
-                "--script-opts=ytdl_hook-ytdl_path=/home/manas/.venv/bin/yt-dlp",
+        args = [
+            "mpv",
+            "--wid={}".format(wid),
+            "--no-terminal",
+            "--keep-open=yes",
+            "--keepaspect=yes",
+            "--panscan=0",
+            "--video-unscaled=no",
+
+            # YouTube / yt-dlp
+            "--ytdl=yes",
 
             # IPC
-                "--input-default-bindings=no",
-                "--input-ipc-server={}".format(self.socket_path),
+            "--input-default-bindings=no",
+            "--input-ipc-server={}".format(self.socket_path),
 
             # Native MPV logging
-                "--log-file={}".format(log_path),
-                "--msg-level=all=info,ytdl_hook=debug",
-                self.video_path
-            ])
+            "--log-file={}".format(log_path),
+            "--msg-level=all=info,ytdl_hook=debug",
+        ]
+
+        # Without a known path MPV falls back to looking up yt-dlp itself.
+        if self.ytdl_path:
+            args.append(
+                "--script-opts=ytdl_hook-ytdl_path={}".format(
+                    self.ytdl_path
+                )
+            )
+
+        args.append(self.video_path)
+
+        try:
+            self.process = subprocess.Popen(args)
 
         except Exception as e:
             self.status.setText("MPV error: " + str(e))
@@ -445,9 +608,19 @@ class MPVDocker(DockWidget):
 
             self.socket_path = None
 
-            self.status.setText(
-                "MPV exited (code {})".format(code)
+            is_url = (self.video_path or "").startswith(
+                ("http://", "https://")
             )
+
+            if code != 0 and is_url and not self.ytdl_path:
+                self.status.setText(
+                    "Could not play URL: yt-dlp not found. "
+                    "Set its path in the settings menu."
+                )
+            else:
+                self.status.setText(
+                    "MPV exited (code {})".format(code)
+                )
 
             self.play_button.setText("Play")
 
