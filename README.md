@@ -71,3 +71,7 @@ tail -f /tmp/krita-mpv-docker.log
 MPV runs as a separate process and renders into the docker's native window
 (`--wid`). The plugin controls it with MPV's JSON IPC protocol over a Unix
 socket at `/tmp/krita-mpv-<uuid>.sock`.
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
