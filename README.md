@@ -6,6 +6,7 @@ docker, so reference footage can play next to the canvas.
 ## Features
 
 - Plays local video files and URLs (YouTube and other sites through `yt-dlp`)
+- Plays a video URL straight from the clipboard with one click
 - Play/pause, stop, timeline seeking, current time and duration
 - Playback speed from 0.25x to 2.0x
 - Video keeps its aspect ratio inside the docker

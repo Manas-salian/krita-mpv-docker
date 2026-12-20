@@ -3,6 +3,7 @@ import json
 import uuid
 import shutil
 import subprocess
+from urllib.parse import urlparse
 
 from krita import (
     DockWidget,
@@ -13,24 +14,58 @@ from krita import (
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtNetwork import QLocalSocket
+from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
-    QPushButton,
     QLabel,
     QFileDialog,
-    QLineEdit,
     QApplication,
     QSlider,
     QComboBox,
     QToolButton,
-    QMenu
+    QMenu,
+    QStyle
 )
 
 
 SETTINGS_GROUP = "krita_mpv_docker"
 YTDL_SETTING = "ytdl_path"
+
+
+def is_video_url(text):
+    """True if text is a single well-formed HTTP(S) URL."""
+    if not text or any(char.isspace() for char in text):
+        return False
+
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return False
+
+    return parsed.scheme in ("http", "https") and "." in parsed.netloc
+
+
+def load_icon(names, fallback=None):
+    """Return the first available icon from Krita, then the system theme,
+    then an optional QStyle standard pixmap."""
+    for name in names:
+        icon = Krita.instance().icon(name)
+
+        if not icon.isNull():
+            return icon
+
+    for name in names:
+        icon = QIcon.fromTheme(name)
+
+        if not icon.isNull():
+            return icon
+
+    if fallback is not None:
+        return QApplication.style().standardIcon(fallback)
+
+    return QIcon()
 
 
 def is_executable(path):
@@ -119,21 +154,6 @@ class MPVDocker(DockWidget):
 
         layout.addWidget(self.video_widget, 1)
 
-        # URL input
-        url_layout = QHBoxLayout()
-
-        self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("Paste video URL...")
-
-        self.paste_button = QPushButton("Paste")
-        self.load_url_button = QPushButton("Load URL")
-
-        url_layout.addWidget(self.url_input, 1)
-        url_layout.addWidget(self.paste_button)
-        url_layout.addWidget(self.load_url_button)
-
-        layout.addLayout(url_layout)
-
         # Timeline
         timeline_layout = QHBoxLayout()
 
@@ -151,9 +171,37 @@ class MPVDocker(DockWidget):
         # Playback controls
         controls = QHBoxLayout()
 
-        self.open_button = QPushButton("Open")
-        self.play_button = QPushButton("Play")
-        self.stop_button = QPushButton("Stop")
+        self.play_icon = load_icon(
+            ["animation_play", "media-playback-start"],
+            QStyle.SP_MediaPlay
+        )
+        self.pause_icon = load_icon(
+            ["animation_pause", "media-playback-pause"],
+            QStyle.SP_MediaPause
+        )
+
+        self.open_button = self.make_button(
+            "Open video file",
+            ["document-open"],
+            QStyle.SP_DialogOpenButton,
+            "Open"
+        )
+        self.paste_button = self.make_button(
+            "Play video URL from clipboard",
+            ["edit-paste"],
+            None,
+            "Paste URL"
+        )
+        self.play_button = QToolButton()
+        self.play_button.setAutoRaise(True)
+        self.stop_button = self.make_button(
+            "Stop",
+            ["animation_stop", "media-playback-stop"],
+            QStyle.SP_MediaStop,
+            "Stop"
+        )
+
+        self.set_paused(True)
 
         self.speed_selector = QComboBox()
         self.speed_selector.addItems([
@@ -169,16 +217,19 @@ class MPVDocker(DockWidget):
         self.speed_selector.setCurrentText("1.0x")
 
         controls.addWidget(self.open_button)
+        controls.addWidget(self.paste_button)
         controls.addWidget(self.play_button)
         controls.addWidget(self.stop_button)
+        controls.addStretch(1)
         controls.addWidget(self.speed_selector)
 
         # Settings menu
         self.settings_button = QToolButton()
         self.settings_button.setToolTip("Settings")
         self.settings_button.setPopupMode(QToolButton.InstantPopup)
+        self.settings_button.setAutoRaise(True)
 
-        icon = Krita.instance().icon("configure")
+        icon = load_icon(["configure"])
 
         if icon.isNull():
             self.settings_button.setText("Settings")
@@ -228,8 +279,6 @@ class MPVDocker(DockWidget):
         self.stop_button.clicked.connect(self.stop_video)
 
         self.paste_button.clicked.connect(self.paste_url)
-        self.load_url_button.clicked.connect(self.load_url)
-        self.url_input.returnPressed.connect(self.load_url)
 
         self.speed_selector.currentTextChanged.connect(
             self.change_speed
@@ -248,6 +297,37 @@ class MPVDocker(DockWidget):
         pass
 
     # -------------------------
+    # Buttons
+    # -------------------------
+
+    @staticmethod
+    def make_button(tooltip, icon_names, fallback, text):
+        button = QToolButton()
+        button.setToolTip(tooltip)
+        button.setAutoRaise(True)
+
+        icon = load_icon(icon_names, fallback)
+
+        if icon.isNull():
+            button.setText(text)
+        else:
+            button.setIcon(icon)
+
+        return button
+
+    def set_paused(self, paused):
+        """Show the action the play button will perform next."""
+        icon = self.play_icon if paused else self.pause_icon
+        label = "Play" if paused else "Pause"
+
+        self.play_button.setToolTip(label)
+
+        if icon.isNull():
+            self.play_button.setText(label)
+        else:
+            self.play_button.setIcon(icon)
+
+    # -------------------------
     # Video loading
     # -------------------------
 
@@ -264,18 +344,13 @@ class MPVDocker(DockWidget):
             self.start_mpv()
 
     def paste_url(self):
-        self.url_input.setText(
-            QApplication.clipboard().text().strip()
-        )
+        text = QApplication.clipboard().text().strip()
 
-    def load_url(self):
-        url = self.url_input.text().strip()
-
-        if not url.startswith(("http://", "https://")):
-            self.status.setText("Enter a valid HTTP/HTTPS URL")
+        if not is_video_url(text):
+            self.status.setText("Clipboard does not contain a video URL")
             return
 
-        self.video_path = url
+        self.video_path = text
         self.start_mpv()
 
     # -------------------------
@@ -363,6 +438,14 @@ class MPVDocker(DockWidget):
             "--panscan=0",
             "--video-unscaled=no",
 
+            # The docker provides the controls, so hide MPV's own
+            # on-screen controller and keep it from taking input.
+            "--osc=no",
+            "--osd-bar=no",
+            "--input-cursor=no",
+            "--input-vo-keyboard=no",
+            "--cursor-autohide=no",
+
             # YouTube / yt-dlp
             "--ytdl=yes",
 
@@ -397,7 +480,7 @@ class MPVDocker(DockWidget):
         self.timeline.setValue(0)
         self.time_label.setText("00:00")
         self.duration_label.setText("00:00")
-        self.play_button.setText("Pause")
+        self.set_paused(False)
 
         self.status.setText("Starting MPV...")
 
@@ -491,9 +574,7 @@ class MPVDocker(DockWidget):
             self.update_timeline()
 
         elif name == "pause":
-            self.play_button.setText(
-                "Play" if value else "Pause"
-            )
+            self.set_paused(bool(value))
 
     # -------------------------
     # Playback controls
@@ -529,7 +610,7 @@ class MPVDocker(DockWidget):
 
         self.socket_path = None
 
-        self.play_button.setText("Play")
+        self.set_paused(True)
         self.status.setText("No video loaded")
 
     def change_speed(self, text):
@@ -622,7 +703,7 @@ class MPVDocker(DockWidget):
                     "MPV exited (code {})".format(code)
                 )
 
-            self.play_button.setText("Play")
+            self.set_paused(True)
 
     def closeEvent(self, event):
         self.process_timer.stop()
