@@ -70,7 +70,9 @@ and **Auto-detect yt-dlp** clears a path you set earlier.
 
 ## Debugging
 
-MPV logs to `/tmp/krita-mpv-docker.log`:
+When a video fails to load, the status line under the controls shows the
+reason; hover it for the full message. MPV's complete log is in
+`/tmp/krita-mpv-docker.log`:
 
 ```sh
 tail -f /tmp/krita-mpv-docker.log
@@ -81,6 +83,10 @@ tail -f /tmp/krita-mpv-docker.log
 MPV runs as a separate process and renders into the docker's native window
 (`--wid`). The plugin controls it with MPV's JSON IPC protocol over a Unix
 socket at `/tmp/krita-mpv-<uuid>.sock`.
+
+MPV is stopped and its socket removed when the video is stopped, the docker
+is closed, or Krita exits. If Krita crashes, the kernel terminates MPV, and
+the leftover socket is removed the next time the plugin loads.
 
 ## License
 

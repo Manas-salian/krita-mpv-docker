@@ -1,7 +1,14 @@
 import os
+import sys
+import glob
 import json
 import uuid
+import atexit
+import ctypes
 import shutil
+import signal
+import socket
+import tempfile
 import subprocess
 from urllib.parse import urlparse
 
@@ -32,6 +39,53 @@ from PyQt5.QtWidgets import (
 
 SETTINGS_GROUP = "krita_mpv_docker"
 YTDL_SETTING = "ytdl_path"
+
+SOCKET_PREFIX = os.path.join(tempfile.gettempdir(), "krita-mpv-")
+LOG_PATH = os.path.join(tempfile.gettempdir(), "krita-mpv-docker.log")
+
+IPC_CONNECT_INTERVAL_MS = 100
+IPC_CONNECT_ATTEMPTS = 50
+STATUS_MAX_LENGTH = 200
+
+PR_SET_PDEATHSIG = 1
+
+try:
+    # Loaded up front so the child process only has to make the call.
+    _prctl = (
+        ctypes.CDLL(None).prctl
+        if sys.platform.startswith("linux") else None
+    )
+except (OSError, AttributeError):
+    _prctl = None
+
+
+def die_with_parent():
+    """Run in the MPV child before exec: have the kernel terminate MPV if
+    Krita dies without getting the chance to stop it (crash, SIGKILL)."""
+    _prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+
+
+def remove_stale_sockets():
+    """Delete IPC sockets left by MPV processes that are no longer running.
+
+    MPV does not remove its socket when it is terminated, so a Krita crash
+    leaves one behind. A socket nobody listens on refuses connections;
+    sockets of players in other Krita instances accept and are kept.
+    """
+    for path in glob.glob(SOCKET_PREFIX + "*.sock"):
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+
+        try:
+            probe.connect(path)
+        except ConnectionRefusedError:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        except OSError:
+            pass
+        finally:
+            probe.close()
 
 
 def is_video_url(text):
@@ -132,7 +186,8 @@ class MPVDocker(DockWidget):
         self.duration = 0
         self.current_position = 0
         self.connect_attempts = 0
-        self.log_file = None
+        self.load_error = None
+        self.shut_down = False
 
         # Main container
         self.container = QWidget()
@@ -264,6 +319,7 @@ class MPVDocker(DockWidget):
 
         # Status
         self.status = QLabel("No video loaded")
+        self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
         self.setWidget(self.container)
@@ -292,6 +348,17 @@ class MPVDocker(DockWidget):
         self.process_timer = QTimer(self)
         self.process_timer.timeout.connect(self.check_process)
         self.process_timer.start(500)
+
+        # Retries the IPC connection until MPV has created its socket
+        self.connect_timer = QTimer(self)
+        self.connect_timer.setInterval(IPC_CONNECT_INTERVAL_MS)
+        self.connect_timer.timeout.connect(self.connect_ipc)
+
+        # closeEvent is not delivered when Krita quits, so MPV is also
+        # stopped when the application exits.
+        remove_stale_sockets()
+        QApplication.instance().aboutToQuit.connect(self.shutdown)
+        atexit.register(self.shutdown)
 
     def canvasChanged(self, canvas):
         pass
@@ -347,7 +414,7 @@ class MPVDocker(DockWidget):
         text = QApplication.clipboard().text().strip()
 
         if not is_video_url(text):
-            self.status.setText("Clipboard does not contain a video URL")
+            self.set_status("Clipboard does not contain a video URL")
             return
 
         self.video_path = text
@@ -391,14 +458,14 @@ class MPVDocker(DockWidget):
             return
 
         if not is_executable(path):
-            self.status.setText("Not an executable file: " + path)
+            self.set_status("Not an executable file: " + path)
             return
 
         Krita.instance().writeSetting(
             SETTINGS_GROUP, YTDL_SETTING, path
         )
 
-        self.status.setText("yt-dlp path set to " + path)
+        self.set_status("yt-dlp path set to " + path)
 
     def reset_ytdl_path(self):
         Krita.instance().writeSetting(
@@ -408,9 +475,23 @@ class MPVDocker(DockWidget):
         path = find_ytdl()
 
         if path:
-            self.status.setText("yt-dlp auto-detected at " + path)
+            self.set_status("yt-dlp auto-detected at " + path)
         else:
-            self.status.setText("yt-dlp not found")
+            self.set_status("yt-dlp not found")
+
+    # -------------------------
+    # Status
+    # -------------------------
+
+    def set_status(self, text):
+        """Show text in the status line, shortened if it is very long.
+        The tooltip always holds the full text."""
+        self.status.setToolTip(text)
+
+        if len(text) > STATUS_MAX_LENGTH:
+            text = text[:STATUS_MAX_LENGTH - 3].rstrip() + "..."
+
+        self.status.setText(text)
 
     # -------------------------
     # MPV process
@@ -419,24 +500,31 @@ class MPVDocker(DockWidget):
     def start_mpv(self):
         self.stop_video()
 
-        self.socket_path = (
-            "/tmp/krita-mpv-" + str(uuid.uuid4()) + ".sock"
-        )
+        if not shutil.which("mpv"):
+            self.set_status(
+                "mpv not found. Install mpv to play videos."
+            )
+            return
+
+        self.socket_path = SOCKET_PREFIX + str(uuid.uuid4()) + ".sock"
 
         wid = int(self.video_widget.winId())
 
-        log_path = "/tmp/krita-mpv-docker.log"
-
         self.ytdl_path = find_ytdl(self.configured_ytdl_path())
 
+        # MPV starts idle and the video is loaded over IPC once connected,
+        # so that a load failure is reported as an event instead of MPV
+        # just exiting.
         args = [
             "mpv",
             "--wid={}".format(wid),
             "--no-terminal",
+            "--idle=yes",
             "--keep-open=yes",
             "--keepaspect=yes",
             "--panscan=0",
             "--video-unscaled=no",
+            "--speed={}".format(self.selected_speed()),
 
             # The docker provides the controls, so hide MPV's own
             # on-screen controller and keep it from taking input.
@@ -454,7 +542,7 @@ class MPVDocker(DockWidget):
             "--input-ipc-server={}".format(self.socket_path),
 
             # Native MPV logging
-            "--log-file={}".format(log_path),
+            "--log-file={}".format(LOG_PATH),
             "--msg-level=all=info,ytdl_hook=debug",
         ]
 
@@ -466,26 +554,54 @@ class MPVDocker(DockWidget):
                 )
             )
 
-        args.append(self.video_path)
-
         try:
-            self.process = subprocess.Popen(args)
+            self.process = subprocess.Popen(
+                args,
+                preexec_fn=die_with_parent if _prctl else None
+            )
 
-        except Exception as e:
-            self.status.setText("MPV error: " + str(e))
+        except OSError as e:
+            self.process = None
+            self.socket_path = None
+            self.set_status("Could not start mpv: " + str(e))
             return
 
         self.duration = 0
         self.current_position = 0
+        self.load_error = None
         self.timeline.setValue(0)
         self.time_label.setText("00:00")
         self.duration_label.setText("00:00")
         self.set_paused(False)
 
-        self.status.setText("Starting MPV...")
+        self.set_status("Starting MPV...")
 
         self.connect_attempts = 0
-        QTimer.singleShot(200, self.connect_ipc)
+        self.connect_timer.start()
+
+    def kill_mpv(self):
+        """Terminate MPV and remove its socket. Uses no Qt objects, so it
+        is safe to call while the application is shutting down."""
+        process = self.process
+        self.process = None
+
+        if process and process.poll() is None:
+            process.terminate()
+
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+        socket_path = self.socket_path
+        self.socket_path = None
+
+        if socket_path:
+            try:
+                os.unlink(socket_path)
+            except OSError:
+                pass
 
     # -------------------------
     # IPC connection
@@ -493,23 +609,30 @@ class MPVDocker(DockWidget):
 
     def connect_ipc(self):
         if not self.process or self.process.poll() is not None:
+            # check_process reports the exit.
+            self.connect_timer.stop()
             return
 
         if self.ipc.state() == QLocalSocket.ConnectedState:
+            self.connect_timer.stop()
             return
 
         self.connect_attempts += 1
 
+        if self.connect_attempts > IPC_CONNECT_ATTEMPTS:
+            self.stop_video(
+                "Could not connect to MPV. See " + LOG_PATH
+            )
+            return
+
         self.ipc.abort()
         self.ipc.connectToServer(self.socket_path)
 
-        if self.connect_attempts < 30:
-            QTimer.singleShot(200, self.connect_ipc)
-        else:
-            self.status.setText("Could not connect to MPV IPC")
-
     def on_ipc_connected(self):
-        self.status.setText("MPV connected")
+        self.connect_timer.stop()
+        self.set_status("Loading...")
+
+        self.send_command(["request_log_messages", "error"])
 
         self.send_command([
             "observe_property", 1, "time-pos"
@@ -523,9 +646,7 @@ class MPVDocker(DockWidget):
             "observe_property", 3, "pause"
         ])
 
-        self.send_command([
-            "get_property", "duration"
-        ])
+        self.send_command(["loadfile", self.video_path])
 
     def send_command(self, command):
         if self.ipc.state() != QLocalSocket.ConnectedState:
@@ -559,9 +680,53 @@ class MPVDocker(DockWidget):
                 pass
 
     def handle_ipc_message(self, message):
-        if message.get("event") != "property-change":
-            return
+        event = message.get("event")
 
+        if event == "property-change":
+            self.handle_property_change(message)
+
+        elif event == "start-file":
+            self.load_error = None
+
+        elif event == "log-message":
+            # Keep the first error: it names the cause, later ones are
+            # usually consequences of it.
+            text = (message.get("text") or "").strip()
+
+            if text and self.load_error is None:
+                self.load_error = text
+
+        elif event == "file-loaded":
+            self.set_status(self.video_name())
+
+        elif event == "end-file" and message.get("reason") == "error":
+            self.stop_video(
+                self.describe_load_error(message.get("file_error"))
+            )
+
+    def video_name(self):
+        path = self.video_path or ""
+
+        if is_video_url(path):
+            return path
+
+        return os.path.basename(path)
+
+    def describe_load_error(self, file_error):
+        reason = self.load_error or file_error or "unknown error"
+
+        if "youtube-dl failed: not found" in reason:
+            return (
+                "Could not play URL: yt-dlp not found. "
+                "Set its path in the settings menu."
+            )
+
+        if reason.startswith("ERROR: "):
+            reason = reason[len("ERROR: "):]
+
+        return "Could not play video: " + reason
+
+    def handle_property_change(self, message):
         name = message.get("name")
         value = message.get("data")
 
@@ -583,35 +748,21 @@ class MPVDocker(DockWidget):
     def toggle_pause(self):
         self.send_command(["cycle", "pause"])
 
-    def stop_video(self):
-        if self.ipc.state() == QLocalSocket.ConnectedState:
-            self.send_command(["quit"])
-
+    def stop_video(self, status="No video loaded"):
+        self.connect_timer.stop()
         self.ipc.abort()
-
-        if self.process:
-            if self.process.poll() is None:
-                self.process.terminate()
-
-                try:
-                    self.process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait()
-
-            self.process = None
-
-        if self.log_file:
-            self.log_file.close()
-            self.log_file = None
-
-        if self.socket_path and os.path.exists(self.socket_path):
-            os.unlink(self.socket_path)
-
-        self.socket_path = None
+        self.kill_mpv()
 
         self.set_paused(True)
-        self.status.setText("No video loaded")
+        self.set_status(status)
+
+    def selected_speed(self):
+        try:
+            return float(
+                self.speed_selector.currentText().replace("x", "")
+            )
+        except ValueError:
+            return 1.0
 
     def change_speed(self, text):
         try:
@@ -677,38 +828,37 @@ class MPVDocker(DockWidget):
         if self.process and self.process.poll() is not None:
             code = self.process.returncode
 
-            self.process = None
-            self.ipc.abort()
-
-            if self.log_file:
-                self.log_file.close()
-                self.log_file = None
-
-            if self.socket_path and os.path.exists(self.socket_path):
-                os.unlink(self.socket_path)
-
-            self.socket_path = None
-
-            is_url = (self.video_path or "").startswith(
-                ("http://", "https://")
+            self.stop_video(
+                "MPV exited unexpectedly (code {}). See {}".format(
+                    code, LOG_PATH
+                )
             )
 
-            if code != 0 and is_url and not self.ytdl_path:
-                self.status.setText(
-                    "Could not play URL: yt-dlp not found. "
-                    "Set its path in the settings menu."
-                )
-            else:
-                self.status.setText(
-                    "MPV exited (code {})".format(code)
-                )
-
-            self.set_paused(True)
+    # -------------------------
+    # Cleanup
+    # -------------------------
 
     def closeEvent(self, event):
-        self.process_timer.stop()
         self.stop_video()
         super().closeEvent(event)
+
+    def shutdown(self):
+        """Stop MPV when Krita exits. May run after the Qt widgets are
+        gone, so it only touches them defensively."""
+        if self.shut_down:
+            return
+
+        self.shut_down = True
+
+        try:
+            self.process_timer.stop()
+            self.connect_timer.stop()
+            self.ipc.abort()
+        except RuntimeError:
+            # Underlying Qt objects already deleted.
+            pass
+
+        self.kill_mpv()
 
 
 Krita.instance().addDockWidgetFactory(
