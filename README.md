@@ -19,37 +19,39 @@ docker, so reference footage can play next to the canvas.
 
 ## Install
 
-### From a zip
-
-1. Download the repository as a zip from GitHub (**Code → Download ZIP**), or
-   build one with `./package.sh`.
+1. Download `krita_mpv_docker.zip` from the
+   [latest release](https://github.com/Manas-salian/krita-mpv-docker/releases/latest).
 2. In Krita, go to **Tools → Scripts → Import Python Plugin from File** and
    select the zip.
-3. Restart Krita.
+3. Accept the prompt to enable the plugin, or tick **MPV Video Docker** under
+   **Settings → Configure Krita → Python Plugin Manager**.
+4. Restart Krita.
+5. Show the docker with **Settings → Dockers → MPV Reference Player**.
 
-### Manually
+To update, import the newer zip the same way and restart Krita.
 
-Copy `krita_mpv_docker.desktop` and the `krita_mpv_docker/` directory into
-Krita's `pykrita` directory:
+## Development
 
-```sh
-cp -r krita_mpv_docker.desktop krita_mpv_docker ~/.local/share/krita/pykrita/
-```
-
-For development, symlink them instead so edits in this repository take effect
-on the next Krita start:
+Symlink the plugin into Krita's `pykrita` directory so edits in this
+repository take effect on the next Krita start:
 
 ```sh
 ln -s "$PWD/krita_mpv_docker.desktop" ~/.local/share/krita/pykrita/
 ln -s "$PWD/krita_mpv_docker" ~/.local/share/krita/pykrita/
 ```
 
-### Enable
+Then enable **MPV Video Docker** in the Python Plugin Manager and restart
+Krita.
 
-1. **Settings → Configure Krita → Python Plugin Manager**, tick
-   **MPV Video Docker**.
-2. Restart Krita.
-3. **Settings → Dockers → MPV Reference Player**.
+### Releasing
+
+`./package.sh` builds `dist/krita_mpv_docker.zip`, containing only the files
+Krita needs. Attach it to a GitHub release:
+
+```sh
+./package.sh
+gh release create v0.1.0 dist/krita_mpv_docker.zip --generate-notes
+```
 
 ## Known limitations
 
